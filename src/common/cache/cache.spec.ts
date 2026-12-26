@@ -3,7 +3,11 @@ import { ConfigService } from "@nestjs/config";
 import { CacheKeyGenerator } from "./cache-key.generator";
 import { CacheService } from "./cache.service";
 import { CacheStatsService } from "./cache-stats.service";
-import { CacheWarmingService } from "./cache-warming.service";
+import {
+  CacheWarmingService,
+  DEFAULT_WARMING_CONCURRENCY,
+} from "./cache-warming.service";
+import { logger } from "../../config/logger";
 import {
   CacheInvalidationService,
   InvalidationStrategyType,
@@ -629,6 +633,140 @@ describe("CacheWarmingService", () => {
     warming.registerWarmer({ name: "a", execute: async () => 0 });
     warming.registerWarmer({ name: "b", execute: async () => 0 });
     expect(warming.listWarmers()).toEqual(["a", "b"]);
+  });
+
+  it("executes warmers concurrently rather than sequentially", async () => {
+    let inFlight = 0;
+    let peakInFlight = 0;
+    const resolvers: Array<() => void> = [];
+
+    for (let i = 0; i < 3; i++) {
+      warming.registerWarmer({
+        name: `concurrent-${i}`,
+        execute: async () => {
+          inFlight++;
+          peakInFlight = Math.max(peakInFlight, inFlight);
+          await new Promise<void>((resolve) => {
+            resolvers.push(resolve);
+            if (resolvers.length === 3) {
+              resolvers.forEach((r) => r());
+            }
+          });
+          inFlight--;
+          return 2;
+        },
+      });
+    }
+
+    const result = await warming.warm();
+    expect(peakInFlight).toBe(3);
+    expect(result.totalEntries).toBe(6);
+  });
+
+  it("isolates partial failures and reports accurate counts and per-warmer logs", async () => {
+    const infoSpy = jest.spyOn(logger, "info").mockImplementation(() => logger);
+    const errorSpy = jest
+      .spyOn(logger, "error")
+      .mockImplementation(() => logger);
+
+    try {
+      warming.registerWarmer({
+        name: "warmer-ok-1",
+        execute: async (c) => {
+          await c.set("warm", "a", ["1"], 60);
+          return 3;
+        },
+      });
+      warming.registerWarmer({
+        name: "warmer-bad",
+        execute: async () => {
+          throw new Error("db timeout");
+        },
+      });
+      warming.registerWarmer({
+        name: "warmer-ok-2",
+        execute: async (c) => {
+          await c.set("warm", "b", ["2"], 60);
+          return 7;
+        },
+      });
+
+      await warming.onModuleInit();
+
+      expect(await cache.get("warm", "1")).toBe("a");
+      expect(await cache.get("warm", "2")).toBe("b");
+      expect(errorSpy).toHaveBeenCalledWith(
+        { warmer: "warmer-bad", error: "db timeout" },
+        "Cache warmer failed",
+      );
+      expect(infoSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          warmers: 3,
+          success: 2,
+          failed: 1,
+          totalEntries: 10,
+        }),
+        "Cache warming completed",
+      );
+
+      const manualResult = await warming.warm();
+      expect(manualResult.totalEntries).toBe(10);
+      expect(errorSpy).toHaveBeenCalledWith(
+        { warmer: "warmer-bad", error: "db timeout" },
+        "Cache warmer failed during manual warm",
+      );
+    } finally {
+      infoSpy.mockRestore();
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("bounds concurrent warmers to DEFAULT_WARMING_CONCURRENCY", async () => {
+    const totalWarmers = DEFAULT_WARMING_CONCURRENCY + 3;
+    let active = 0;
+    let maxActive = 0;
+
+    for (let i = 0; i < totalWarmers; i++) {
+      warming.registerWarmer({
+        name: `bounded-${i}`,
+        execute: async () => {
+          active++;
+          maxActive = Math.max(maxActive, active);
+          await new Promise((r) => setTimeout(r, 15));
+          active--;
+          return 1;
+        },
+      });
+    }
+
+    const result = await warming.warm();
+    expect(result.totalEntries).toBe(totalWarmers);
+    expect(maxActive).toBe(DEFAULT_WARMING_CONCURRENCY);
+  });
+
+  it("deduplicates overlapping warmer work via CacheService.singleflight", async () => {
+    let loaderCalls = 0;
+    const loadShared = () =>
+      cache.singleflight("shared:config", async () => {
+        loaderCalls++;
+        await new Promise((r) => setTimeout(r, 20));
+        await cache.set("config", { loaded: true }, ["global"], 60);
+        return 1;
+      });
+
+    warming.registerWarmer({
+      name: "shared-warmer-1",
+      execute: loadShared,
+    });
+    warming.registerWarmer({
+      name: "shared-warmer-2",
+      execute: loadShared,
+    });
+
+    await warming.onModuleInit();
+
+    expect(loaderCalls).toBe(1);
+    expect(await cache.get("config", "global")).toEqual({ loaded: true });
   });
 });
 

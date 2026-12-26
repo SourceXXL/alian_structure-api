@@ -21,12 +21,20 @@ export interface CacheWarmer {
 }
 
 /**
+ * Maximum number of cache warmers executed concurrently.
+ * Bounds parallelism so startup and periodic re-warming do not overload
+ * backing stores when many warmers are registered.
+ */
+export const DEFAULT_WARMING_CONCURRENCY = 5;
+
+/**
  * Pre-loads frequently accessed data into the cache on application startup.
  *
  * Register warmers via {@link registerWarmer} or by providing them through
- * the module configuration. All registered warmers run sequentially during
+ * the module configuration. All registered warmers run concurrently (up to
+ * {@link DEFAULT_WARMING_CONCURRENCY} in flight at a time) during
  * {@link onModuleInit} with full error isolation — a failing warmer does not
- * block subsequent warmers.
+ * block or abort other warmers.
  */
 @Injectable()
 export class CacheWarmingService implements OnModuleInit {
@@ -42,7 +50,7 @@ export class CacheWarmingService implements OnModuleInit {
   }
 
   /**
-   * Execute all registered warmers sequentially.
+   * Execute all registered warmers concurrently with bounded parallelism.
    * Called automatically during NestJS module initialisation.
    */
   async onModuleInit(): Promise<void> {
@@ -52,37 +60,20 @@ export class CacheWarmingService implements OnModuleInit {
     }
 
     const startTime = Date.now();
-    let totalEntries = 0;
-    let successCount = 0;
-    let failCount = 0;
+    const warmers = [...this.warmers];
 
-    logger.info(
-      { warmerCount: this.warmers.length },
-      "Cache warming started",
+    logger.info({ warmerCount: warmers.length }, "Cache warming started");
+
+    const { totalEntries, successCount, failCount } = await this.runWarmers(
+      warmers,
+      "Cache warmer failed",
+      true,
     );
-
-    for (const warmer of this.warmers) {
-      try {
-        const count = await warmer.execute(this.cache);
-        totalEntries += count;
-        successCount++;
-        logger.debug(
-          { warmer: warmer.name, entries: count },
-          "Cache warmer completed",
-        );
-      } catch (err) {
-        failCount++;
-        logger.error(
-          { warmer: warmer.name, error: err.message },
-          "Cache warmer failed",
-        );
-      }
-    }
 
     const durationMs = Date.now() - startTime;
     logger.info(
       {
-        warmers: this.warmers.length,
+        warmers: warmers.length,
         success: successCount,
         failed: failCount,
         totalEntries,
@@ -93,24 +84,67 @@ export class CacheWarmingService implements OnModuleInit {
   }
 
   /**
-   * Manually trigger all warmers (e.g. via a scheduled job).
+   * Manually trigger all warmers concurrently (e.g. via a scheduled job).
    */
   async warm(): Promise<{ totalEntries: number; durationMs: number }> {
     const start = Date.now();
-    let totalEntries = 0;
-
-    for (const warmer of this.warmers) {
-      try {
-        totalEntries += await warmer.execute(this.cache);
-      } catch (err) {
-        logger.error(
-          { warmer: warmer.name, error: err.message },
-          "Cache warmer failed during manual warm",
-        );
-      }
-    }
+    const { totalEntries } = await this.runWarmers(
+      [...this.warmers],
+      "Cache warmer failed during manual warm",
+      false,
+    );
 
     return { totalEntries, durationMs: Date.now() - start };
+  }
+
+  private async runWarmers(
+    warmers: CacheWarmer[],
+    errorLogMessage: string,
+    logSuccessDebug: boolean,
+  ): Promise<{
+    totalEntries: number;
+    successCount: number;
+    failCount: number;
+  }> {
+    let totalEntries = 0;
+    let successCount = 0;
+    let failCount = 0;
+
+    if (warmers.length === 0) {
+      return { totalEntries, successCount, failCount };
+    }
+
+    const concurrency = Math.min(DEFAULT_WARMING_CONCURRENCY, warmers.length);
+    let nextIndex = 0;
+
+    const worker = async (): Promise<void> => {
+      while (nextIndex < warmers.length) {
+        const warmer = warmers[nextIndex++];
+        try {
+          const count = await warmer.execute(this.cache);
+          totalEntries += count;
+          successCount++;
+          if (logSuccessDebug) {
+            logger.debug(
+              { warmer: warmer.name, entries: count },
+              "Cache warmer completed",
+            );
+          }
+        } catch (err) {
+          failCount++;
+          const errorMessage = err instanceof Error ? err.message : String(err);
+          logger.error(
+            { warmer: warmer.name, error: errorMessage },
+            errorLogMessage,
+          );
+        }
+      }
+    };
+
+    const workers = Array.from({ length: concurrency }, () => worker());
+    await Promise.allSettled(workers);
+
+    return { totalEntries, successCount, failCount };
   }
 
   /** List registered warmer names. */
