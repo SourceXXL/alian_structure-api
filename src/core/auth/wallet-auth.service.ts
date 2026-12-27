@@ -286,15 +286,17 @@ export class WalletAuthService {
       );
     }
 
-    // Get user's existing wallets to determine type
-    const existingWallets = await this.walletRepository.find({
-      where: { userId: currentUserId },
-    });
-
     // Enforce per-account wallet limit
     const maxWallets = Number(
       this.configService.get<number | string>("WALLETS_PER_ACCOUNT") || 10,
     );
+
+    // Get user's existing wallets to determine type (capped at maxWallets)
+    const existingWallets = await this.walletRepository.find({
+      where: { userId: currentUserId },
+      take: maxWallets,
+    });
+
     if (existingWallets.length >= maxWallets) {
       throw new BadRequestException(
         `Wallet limit reached. Maximum allowed: ${maxWallets}`,
@@ -391,6 +393,7 @@ export class WalletAuthService {
     return this.walletRepository.find({
       where: { userId },
       order: { isPrimary: "DESC", createdAt: "ASC" },
+      take: 100,
     });
   }
 
@@ -468,9 +471,13 @@ export class WalletAuthService {
       throw new NotFoundException("Wallet not found");
     }
 
-    // Get user's active wallets
+    // Get user's active wallets (bounded; only need to detect last active wallet)
+    const maxWallets = Number(
+      this.configService.get<number | string>("WALLETS_PER_ACCOUNT") || 10,
+    );
     const activeWallets = await this.walletRepository.find({
       where: { userId, status: WalletStatus.ACTIVE },
+      take: Math.max(2, maxWallets),
     });
 
     // Prevent unlinking the last active wallet without recovery setup

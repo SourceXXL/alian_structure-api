@@ -5,7 +5,7 @@ import {
   NotFoundException,
 } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
-import { Repository, In } from "typeorm";
+import { Repository, In, LessThan } from "typeorm";
 import {
   SignedPayload,
   PayloadStatus,
@@ -342,28 +342,31 @@ export class OracleService {
   /**
    * Clean up expired payloads
    */
-  async cleanupExpiredPayloads(): Promise<number> {
+  async cleanupExpiredPayloads(limit: number = 500): Promise<number> {
     const now = new Date();
 
     const expiredPayloads = await this.payloadRepository.find({
       where: {
         status: PayloadStatus.PENDING,
+        expiresAt: LessThan(now),
       },
+      order: { expiresAt: "ASC" },
+      take: limit,
     });
 
-    const toUpdate = expiredPayloads.filter((p) => p.expiresAt < now);
-
-    for (const payload of toUpdate) {
+    for (const payload of expiredPayloads) {
       payload.status = PayloadStatus.FAILED;
       payload.errorMessage = "Payload expired";
     }
 
-    if (toUpdate.length > 0) {
-      await this.payloadRepository.save(toUpdate);
-      this.logger.log(`Marked ${toUpdate.length} expired payloads as failed`);
+    if (expiredPayloads.length > 0) {
+      await this.payloadRepository.save(expiredPayloads);
+      this.logger.log(
+        `Marked ${expiredPayloads.length} expired payloads as failed`,
+      );
     }
 
-    return toUpdate.length;
+    return expiredPayloads.length;
   }
 
   /**

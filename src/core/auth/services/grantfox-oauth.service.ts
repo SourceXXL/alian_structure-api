@@ -406,21 +406,31 @@ export class GrantfoxOAuthService {
       await this.grantfoxTokenRepository.save(tokenEntity);
       count = 1;
     } else {
-      // Revoke all tokens for the user
-      const activeTokens = await this.grantfoxTokenRepository.find({
-        where: { userId, revoked: false },
-      });
+      // Revoke all tokens for the user in bounded batches to avoid unbounded memory load.
+      const batchLimit = 100;
+      count = 0;
+      while (true) {
+        const activeTokens = await this.grantfoxTokenRepository.find({
+          where: { userId, revoked: false },
+          order: { createdAt: "ASC" },
+          take: batchLimit,
+        });
 
-      for (const token of activeTokens) {
-        await this.revokeOnGrantfox(token.refreshToken);
-        token.revoked = true;
-        token.revokedAt = new Date();
-      }
+        for (const token of activeTokens) {
+          await this.revokeOnGrantfox(token.refreshToken);
+          token.revoked = true;
+          token.revokedAt = new Date();
+        }
 
-      if (activeTokens.length > 0) {
-        await this.grantfoxTokenRepository.save(activeTokens);
+        if (activeTokens.length > 0) {
+          await this.grantfoxTokenRepository.save(activeTokens);
+        }
+        count += activeTokens.length;
+
+        if (activeTokens.length < batchLimit) {
+          break;
+        }
       }
-      count = activeTokens.length;
     }
 
     this.logger.log(
@@ -480,6 +490,7 @@ export class GrantfoxOAuthService {
     const tokens = await this.grantfoxTokenRepository.find({
       where: { userId, revoked: false },
       order: { createdAt: "DESC" },
+      take: 100,
     });
 
     return tokens.map((t) => ({

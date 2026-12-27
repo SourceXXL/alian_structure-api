@@ -307,6 +307,8 @@ export class DelegationService {
         userId,
         type: WalletType.DELEGATED,
       },
+      order: { createdAt: "DESC" },
+      take: 100,
     });
 
     const granted: DelegationRecord[] = await Promise.all(
@@ -355,6 +357,8 @@ export class DelegationService {
         delegatedById: walletId,
         type: WalletType.DELEGATED,
       },
+      order: { createdAt: "DESC" },
+      take: 100,
     });
 
     return delegatedWallets.map((w) => ({
@@ -427,13 +431,15 @@ export class DelegationService {
   /**
    * Clean up expired delegations
    */
-  async cleanupExpiredDelegations(): Promise<number> {
+  async cleanupExpiredDelegations(limit: number = 500): Promise<number> {
     const expiredWallets = await this.walletRepository.find({
       where: {
         type: WalletType.DELEGATED,
         status: WalletStatus.ACTIVE,
         delegationExpiresAt: LessThan(new Date()),
       },
+      order: { delegationExpiresAt: "ASC" },
+      take: limit,
     });
 
     for (const wallet of expiredWallets) {

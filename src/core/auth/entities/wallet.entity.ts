@@ -31,6 +31,8 @@ export enum WalletType {
 @Entity("wallets")
 @Index(["userId", "status"])
 @Index(["userId", "type"])
+@Index(["delegatedById", "type"])
+@Index(["type", "status", "delegationExpiresAt"])
 export class Wallet {
   @PrimaryGeneratedColumn("uuid")
   id: string;

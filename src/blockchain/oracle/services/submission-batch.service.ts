@@ -356,6 +356,7 @@ export class SubmissionBatchService {
     let payloads: SignedPayload[];
 
     if (payloadIds && payloadIds.length > 0) {
+      // Bounded by caller-supplied payloadIds batch list (PK index); do not truncate caller batch.
       payloads = await this.payloadRepository.find({
         where: { id: In(payloadIds) },
       });
@@ -457,6 +458,7 @@ export class SubmissionBatchService {
   ): Promise<SignedPayload[]> {
     if (payloadIds.length === 0) return [];
 
+    // Bounded by caller-supplied payloadIds batch list (PK index); do not truncate caller batch.
     const payloads = await this.payloadRepository.find({
       where: { id: In(payloadIds) },
     });
