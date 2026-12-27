@@ -31,6 +31,7 @@ export class UserService {
   }
 
   findAll() {
+    // Intentionally uncapped pending breaking-change API pagination sign-off for GET /users (see #239).
     return this.userRepository.find();
   }
 
@@ -42,6 +43,7 @@ export class UserService {
   findManyByIds(ids: readonly string[]): Promise<User[]> {
     const uniqueIds = [...new Set(ids)];
     if (uniqueIds.length === 0) return Promise.resolve([]);
+    // Bounded by caller-supplied uniqueIds batch list (PK index); do not cap or loaders drop rows.
     return this.userRepository.find({ where: { id: In(uniqueIds) } });
   }
 

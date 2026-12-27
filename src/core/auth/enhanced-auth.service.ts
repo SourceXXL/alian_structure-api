@@ -495,7 +495,12 @@ export class EnhancedAuthService {
     remainingBackupCodes: number;
     lockedUntil: Date | null;
   }> {
-    const records = await this.twoFactorRepository.find({ where: { userId } });
+    // Bounded per user (typically 1-2 rows: enabled/pending); explicit safety cap.
+    const records = await this.twoFactorRepository.find({
+      where: { userId },
+      order: { updatedAt: "DESC" },
+      take: 10,
+    });
     const enabledRecord = records.find((r) => r.isEnabled);
     const pendingRecord = records.find(
       (r) => !r.isEnabled && r.status === TwoFactorStatus.PENDING,

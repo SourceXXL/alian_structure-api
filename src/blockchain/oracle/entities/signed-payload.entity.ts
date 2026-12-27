@@ -28,6 +28,8 @@ export enum PayloadType {
 @Entity("signed_payloads")
 @Index(["signerAddress", "status"])
 @Index(["transactionHash"])
+@Index(["status", "expiresAt"])
+@Index(["status", "updatedAt"])
 export class SignedPayload {
   @PrimaryGeneratedColumn("uuid")
   id: string;

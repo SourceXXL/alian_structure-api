@@ -5,7 +5,7 @@ import {
   NotFoundException,
 } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
-import { Repository, LessThan } from "typeorm";
+import { Repository, LessThan, In } from "typeorm";
 import { SubmissionNonce } from "../entities/submission-nonce.entity";
 import { getAddress } from "ethers";
 
@@ -177,21 +177,27 @@ export class NonceManagementService {
   async getNoncesForAddresses(
     addresses: string[],
   ): Promise<Map<string, string>> {
-    const checksumAddresses = addresses.map((addr) => getAddress(addr));
+    const nonceMap = new Map<string, string>();
+    if (addresses.length === 0) {
+      return nonceMap;
+    }
 
+    const checksumAddresses = addresses.map((addr) => getAddress(addr));
+    const uniqueLowerAddresses = [
+      ...new Set(checksumAddresses.map((addr) => addr.toLowerCase())),
+    ];
+
+    // Bounded by caller-supplied unique address list; submission_nonces.address has a unique index.
     const nonceEntities = await this.nonceRepository.find({
-      where: checksumAddresses.map((addr) => ({
-        address: addr.toLowerCase(),
-      })),
+      where: { address: In(uniqueLowerAddresses) },
     });
 
-    const nonceMap = new Map<string, string>();
+    const nonceByAddress = new Map(
+      nonceEntities.map((entity) => [entity.address, entity.nonce]),
+    );
 
     checksumAddresses.forEach((addr) => {
-      const entity = nonceEntities.find(
-        (e) => e.address === addr.toLowerCase(),
-      );
-      nonceMap.set(addr, entity?.nonce || "0");
+      nonceMap.set(addr, nonceByAddress.get(addr.toLowerCase()) || "0");
     });
 
     return nonceMap;

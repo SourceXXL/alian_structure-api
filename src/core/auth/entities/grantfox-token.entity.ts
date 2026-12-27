@@ -60,6 +60,7 @@ class EncryptedTokenTransformer implements ValueTransformer {
 
 @Entity("grantfox_tokens")
 @Index(["userId", "grantfoxUserId"], { unique: true })
+@Index(["userId", "revoked"])
 export class GrantfoxToken {
   @PrimaryGeneratedColumn("uuid")
   id: string;

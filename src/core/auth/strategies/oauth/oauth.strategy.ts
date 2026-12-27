@@ -265,8 +265,11 @@ export class OAuthStrategy implements AuthStrategy {
   async getLinkedProviders(
     userId: string,
   ): Promise<{ provider: string; email: string | null; linkedAt: Date }[]> {
+    // Bounded by finite SocialProvider enum (4 providers); explicit safety cap.
     const accounts = await this.socialAccountRepository.find({
       where: { userId },
+      order: { createdAt: "ASC" },
+      take: 20,
     });
     return accounts.map((a) => ({
       provider: a.provider,
